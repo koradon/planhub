@@ -102,8 +102,7 @@ planhub init
     directory to `.plan/archive/milestones`. If set back to `state: "open"`,
     push moves that directory back under `.plan/milestones`.
 - `planhub sync`
-  - Runs `planhub pull` then `planhub push` — the same combined behavior as
-    before `pull`/`push` existed as separate commands.
+  - Runs `planhub pull` then `planhub push`.
   - Use `--dry-run`, `--verbose`, or `--compact` as with `push`. The dry run
     announces the same GitHub create and update counts the full sync makes.
 

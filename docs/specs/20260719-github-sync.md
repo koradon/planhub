@@ -49,8 +49,7 @@ local files and applies archive policies for closed artifacts; `sync` runs
   - archives or deletes closed synced root issues per config policy;
   - moves closed milestone directories to `.plan/archive/milestones` and open
     ones back under `.plan/milestones`.
-- `sync` runs `pull` then `push`, with the same combined behavior as before the
-  split.
+- `sync` runs `pull` then `push`.
 - GitHub is the source of truth for issue `state` / `state_reason` and for
   milestone `state`. Local values for those fields are reconciled from the
   update's response, or from GitHub's issue list when no update was needed;
