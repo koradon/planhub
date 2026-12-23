@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import shutil
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import typer
 
@@ -12,9 +16,10 @@ from planhub.cli.commands.sync.push import (
     echo_verbose_plan,
     run_push,
 )
-from planhub.cli.sync_plan import build_sync_plan
+from planhub.cli.remote_diff import drop_unchanged_updates
+from planhub.cli.sync_plan import SyncPlan, build_sync_plan
 from planhub.config import PlanHubConfig, load_config
-from planhub.github import GitHubClient
+from planhub.github import GitHubClient, GitHubReader
 from planhub.layout import PlanLayout, load_layout
 from planhub.repository import get_github_repo_from_git
 
@@ -28,7 +33,7 @@ def pull_command(*, dry_run: bool, force: bool, verbosity_override: str | None =
     client, owner_repo = _resolve_client(repo_root)
     stats = run_pull(
         layout,
-        client=client,
+        client=GitHubReader(client) if client is not None else None,
         owner_repo=owner_repo,
         errors=errors,
         dry_run=dry_run,
@@ -53,8 +58,13 @@ def push_command(*, dry_run: bool, verbosity_override: str | None = None) -> Non
     errors: list[str] = []
 
     client, owner_repo = _resolve_client(repo_root)
-    plan, parsed_milestones, parsed_issues, parse_errors = build_sync_plan(layout)
-    errors.extend(parse_errors)
+    plan, parsed_milestones, parsed_issues = _plan_push(
+        layout,
+        config,
+        reader=GitHubReader(client) if client is not None else None,
+        owner_repo=owner_repo,
+        errors=errors,
+    )
     if _report_parse_errors(errors):
         raise typer.Exit(code=1)
 
@@ -96,19 +106,25 @@ def sync_command(*, dry_run: bool, verbosity_override: str | None = None) -> Non
 
     client, owner_repo = _resolve_client(repo_root)
 
-    pull_stats = run_pull(
-        layout,
-        client=client,
-        owner_repo=owner_repo,
-        errors=errors,
-        dry_run=dry_run,
-        force=False,
-    )
-    if _report_parse_errors(errors):
-        raise typer.Exit(code=1)
+    reader = GitHubReader(client) if client is not None else None
 
-    plan, parsed_milestones, parsed_issues, parse_errors = build_sync_plan(layout)
-    errors.extend(parse_errors)
+    with _scratch_layout(layout) if dry_run else nullcontext(layout) as pull_layout:
+        pull_stats = run_pull(
+            pull_layout,
+            client=reader,
+            owner_repo=owner_repo,
+            errors=errors,
+            dry_run=False,
+            force=False,
+        )
+        plan, parsed_milestones, parsed_issues = SyncPlan(), 0, 0
+        if not errors:
+            plan, parsed_milestones, parsed_issues = _plan_push(
+                pull_layout, config, reader=reader, owner_repo=owner_repo, errors=errors
+            )
+        if dry_run:
+            errors = [e.replace(str(pull_layout.root), str(layout.root)) for e in errors]
+            plan.relocate(pull_layout.root, layout.root)
     if _report_parse_errors(errors):
         raise typer.Exit(code=1)
 
@@ -142,6 +158,41 @@ def sync_command(*, dry_run: bool, verbosity_override: str | None = None) -> Non
     echo_push_summary(push_stats, dry_run=False)
     if verbose_output:
         echo_verbose_plan(plan)
+
+
+def _plan_push(
+    layout: PlanLayout,
+    config: PlanHubConfig,
+    *,
+    reader: GitHubReader | None,
+    owner_repo: tuple[str, str] | None,
+    errors: list[str],
+) -> tuple[SyncPlan, int, int]:
+    plan, parsed_milestones, parsed_issues, parse_errors = build_sync_plan(layout)
+    errors.extend(parse_errors)
+    if not errors and reader is not None and owner_repo is not None:
+        drop_unchanged_updates(plan, reader, owner_repo, config, errors)
+    return plan, parsed_milestones, parsed_issues
+
+
+@contextmanager
+def _scratch_layout(layout: PlanLayout) -> Iterator[PlanLayout]:
+    """Copy the planning documents to a temporary folder.
+
+    What sync pushes depends on what its pull wrote, so a dry run performs the pull
+    for real on this copy and plans the push from the result.
+    """
+
+    def skip_other_files(directory: str, names: list[str]) -> list[str]:
+        return [
+            name
+            for name in names
+            if not name.endswith(".md") and not (Path(directory) / name).is_dir()
+        ]
+
+    with TemporaryDirectory(prefix="planhub-") as scratch:
+        shutil.copytree(layout.root, Path(scratch) / layout.root.name, ignore=skip_other_files)
+        yield load_layout(Path(scratch))
 
 
 def _load_layout_and_config(repo_root: Path) -> tuple[PlanLayout, PlanHubConfig]:

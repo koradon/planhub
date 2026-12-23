@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
+from typing import Any
 
 from planhub.config import PlanHubConfig
 from planhub.documents import (
@@ -39,8 +40,21 @@ class SyncPlan:
         self.milestones_to_update: list[tuple[Path, MilestoneDocument]] = []
         self.issues_to_create: list[tuple[Path, IssueDocument, str | None]] = []
         self.issues_to_update: list[tuple[Path, IssueDocument, str | None]] = []
+        # Synced issues that need no GitHub write, with the payload to reconcile from.
+        self.issues_unchanged: list[tuple[Path, IssueDocument, Mapping[str, object]]] = []
         self.milestone_numbers: dict[str, int] = {}
         self.milestone_titles_by_dir: dict[Path, str] = {}
+
+    def relocate(self, source_root: Path, target_root: Path) -> None:
+        """Point the listed documents at the same place under another root."""
+
+        def moved(path: Path) -> Path:
+            return target_root / path.relative_to(source_root)
+
+        self.milestones_to_create = [(moved(p), doc) for p, doc in self.milestones_to_create]
+        self.milestones_to_update = [(moved(p), doc) for p, doc in self.milestones_to_update]
+        self.issues_to_create = [(moved(p), doc, t) for p, doc, t in self.issues_to_create]
+        self.issues_to_update = [(moved(p), doc, t) for p, doc, t in self.issues_to_update]
 
 
 @dataclass(frozen=True)
@@ -144,6 +158,29 @@ def build_sync_plan(
 
     parsed_issues += _collect_root_issues(layout, plan, errors)
     return plan, parsed_milestones, parsed_issues, errors
+
+
+def issue_update_fields(issue_doc: IssueDocument, config: PlanHubConfig) -> dict[str, Any]:
+    """The issue fields a write sends; the client leaves None out of the request."""
+    github = config.sync.github
+    return {
+        "title": issue_doc.title,
+        "body": issue_doc.body or None,
+        "labels": list(issue_doc.labels if issue_doc.labels_set else github.default_labels),
+        "assignees": list(
+            issue_doc.assignees if issue_doc.assignees_set else github.default_assignees
+        ),
+        "issue_type": issue_doc.issue_type,
+    }
+
+
+def milestone_update_fields(milestone_doc: MilestoneDocument) -> dict[str, Any]:
+    """The milestone fields an update sends; the client leaves None out of the request."""
+    return {
+        "title": milestone_doc.title,
+        "description": milestone_doc.description,
+        "due_on": milestone_doc.due_on,
+    }
 
 
 def apply_sync_plan(
@@ -266,8 +303,11 @@ def _update_existing_milestones(
     errors: list[str],
 ) -> int:
     errors_lock = Lock()
+    updated_count = 0
+    updated_count_lock = Lock()
 
     def update_single_milestone(milestone_path: Path, milestone_doc: MilestoneDocument) -> None:
+        nonlocal updated_count
         if milestone_doc.number is None:
             with errors_lock:
                 errors.append(f"{milestone_path}: missing milestone number.")
@@ -276,10 +316,10 @@ def _update_existing_milestones(
             owner,
             repo,
             milestone_doc.number,
-            title=milestone_doc.title,
-            description=milestone_doc.description,
-            due_on=milestone_doc.due_on,
+            **milestone_update_fields(milestone_doc),
         )
+        with updated_count_lock:
+            updated_count += 1
 
     _run_parallel(
         plan.milestones_to_update,
@@ -287,9 +327,7 @@ def _update_existing_milestones(
         errors,
         errors_lock,
     )
-    # Existing milestone sync currently updates GitHub only and does not mutate
-    # local milestone files.
-    return 0
+    return updated_count
 
 
 def _resolve_milestone_number(
@@ -340,25 +378,11 @@ def _create_missing_issues(
             milestone_number = None
         if (issue_doc.milestone or milestone_title) and milestone_number is None:
             return
-        labels = (
-            list(issue_doc.labels)
-            if issue_doc.labels_set
-            else list(config.sync.github.default_labels)
-        )
-        assignees = (
-            list(issue_doc.assignees)
-            if issue_doc.assignees_set
-            else list(config.sync.github.default_assignees)
-        )
         created = client.create_issue(
             owner,
             repo,
-            issue_doc.title,
-            body=issue_doc.body or None,
-            labels=labels,
-            assignees=assignees,
+            **issue_update_fields(issue_doc, config),
             milestone=milestone_number,
-            issue_type=issue_doc.issue_type,
         )
         issue_number = created.get("number")
         if isinstance(issue_number, int):
@@ -396,12 +420,25 @@ def _update_existing_issues(
     errors: list[str],
     config: PlanHubConfig,
 ) -> int:
+    """Send planned issue updates, then settle every synced issue's local file.
+
+    Unchanged issues are settled from the payload GitHub listed, updated ones from
+    the update's response. Returns the number of updates GitHub accepted.
+    """
     errors_lock = Lock()
     milestone_creation_lock = Lock()
     move_locks_by_dir: dict[Path, Lock] = {}
     move_locks_registry_lock = Lock()
-    modified_count = 0
-    modified_count_lock = Lock()
+    updated_count = 0
+    updated_count_lock = Lock()
+    # The listed payloads predate this run's milestone updates. Without these
+    # fields on top, settling an issue would undo the milestone edit locally.
+    sent_milestone_fields = {
+        doc.number: {
+            key: value for key, value in milestone_update_fields(doc).items() if value is not None
+        }
+        for _, doc in plan.milestones_to_update
+    }
 
     def _move_lock_for_dir(target_dir: Path) -> Lock:
         with move_locks_registry_lock:
@@ -411,47 +448,41 @@ def _update_existing_issues(
                 move_locks_by_dir[target_dir] = lock
             return lock
 
-    def update_single_issue(
-        issue_path: Path, issue_doc: IssueDocument, milestone_title: str | None
-    ) -> None:
-        nonlocal modified_count
-        del milestone_title  # Milestone placement is reconciled from GitHub.
+    def update_single_issue(issue_path: Path, issue_doc: IssueDocument) -> None:
+        nonlocal updated_count
         if issue_doc.number is None:
             with errors_lock:
                 errors.append(f"{issue_path}: missing issue number.")
             return
-        labels = (
-            list(issue_doc.labels)
-            if issue_doc.labels_set
-            else list(config.sync.github.default_labels)
-        )
-        assignees = (
-            list(issue_doc.assignees)
-            if issue_doc.assignees_set
-            else list(config.sync.github.default_assignees)
-        )
-        local_modified = False
         updated_issue = client.update_issue(
             owner,
             repo,
             issue_doc.number,
-            title=issue_doc.title,
-            body=issue_doc.body or None,
-            labels=labels,
-            assignees=assignees,
-            issue_type=issue_doc.issue_type,
+            **issue_update_fields(issue_doc, config),
             # Keep issue state authoritative on GitHub during sync.
             state=None,
             state_reason=None,
         )
-        state_updates = _state_updates_from_github_issue(updated_issue)
+        with updated_count_lock:
+            updated_count += 1
+        settle_local_issue(issue_path, issue_doc, updated_issue)
+
+    def settle_local_issue(
+        issue_path: Path, issue_doc: IssueDocument, issue_payload: Mapping[str, object]
+    ) -> None:
+        state_updates = _state_updates_from_github_issue(issue_payload)
 
         (
             milestone_field_present,
             milestone_payload,
             milestone_title_github,
             milestone_number_github,
-        ) = _github_milestone_info_from_issue_payload(updated_issue)
+        ) = _github_milestone_info_from_issue_payload(issue_payload)
+        if milestone_payload is not None and milestone_number_github in sent_milestone_fields:
+            milestone_payload = {
+                **milestone_payload,
+                **sent_milestone_fields[milestone_number_github],
+            }
 
         milestone_updates: dict[str, object] = {}
         if milestone_field_present:
@@ -483,7 +514,6 @@ def _update_existing_issues(
                 # Serialize moves per target directory to avoid rename races.
                 with _move_lock_for_dir(target_parent_dir):
                     issue_path = _move_issue_to_dir(issue_path, target_dir=target_parent_dir)
-                local_modified = True
 
             if milestone_title_github is not None or milestone_number_github is not None:
                 if milestone_number_github is not None:
@@ -497,23 +527,21 @@ def _update_existing_issues(
         updates.update(state_updates)
         updates.update(milestone_updates)
         if updates:
-            changed = update_front_matter(
-                issue_path,
-                updates,
-            )
-            local_modified = local_modified or changed
-
-        if local_modified:
-            with modified_count_lock:
-                modified_count += 1
+            update_front_matter(issue_path, updates)
 
     _run_parallel(
         plan.issues_to_update,
-        lambda item: update_single_issue(item[0], item[1], item[2]),
+        lambda item: update_single_issue(item[0], item[1]),
         errors,
         errors_lock,
     )
-    return modified_count
+    _run_parallel(
+        plan.issues_unchanged,
+        lambda item: settle_local_issue(item[0], item[1], item[2]),
+        errors,
+        errors_lock,
+    )
+    return updated_count
 
 
 def _run_parallel(

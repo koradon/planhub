@@ -262,11 +262,14 @@ def _issue_document_from_api(
 
 
 def _write_issue(issue: IssueDocument) -> None:
-    front_matter: dict[str, Any] = {"title": issue.title, "number": issue.number}
-    if issue.labels:
-        front_matter["labels"] = list(issue.labels)
-    if issue.assignees:
-        front_matter["assignees"] = list(issue.assignees)
+    # Empty lists are written out: a missing key would mean "use the configured
+    # defaults", which the next push would then add to the issue on GitHub.
+    front_matter: dict[str, Any] = {
+        "title": issue.title,
+        "number": issue.number,
+        "labels": list(issue.labels),
+        "assignees": list(issue.assignees),
+    }
     if issue.milestone is not None:
         front_matter["milestone"] = issue.milestone
     if issue.milestone_number is not None:

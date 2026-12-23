@@ -82,11 +82,13 @@ planhub init
 - `planhub push`
   - Reads `.plan/` files and creates or updates GitHub issues and milestones.
     Never imports from GitHub.
-  - Prints explicit operation counts for create/update/archive/delete.
+  - Updates only issues and milestones that differ from GitHub.
+  - Prints explicit operation counts for create/update/archive/delete. Create
+    and update counts are the writes GitHub accepted.
   - Writes the GitHub `number` back into each file after creation.
   - GitHub is the source of truth for issue state during push; push does not
     send local `state` or `state_reason` to GitHub, it reconciles those
-    fields from the GitHub response.
+    fields from GitHub.
   - Push runs in three phases: parse files, build a sync plan, then apply it.
   - Use `--dry-run` to validate files without writing changes.
   - Use `--verbose` for path-level planned changes, or `--compact` for concise
@@ -102,7 +104,8 @@ planhub init
 - `planhub sync`
   - Runs `planhub pull` then `planhub push` — the same combined behavior as
     before `pull`/`push` existed as separate commands.
-  - Use `--dry-run`, `--verbose`, or `--compact` as with `push`.
+  - Use `--dry-run`, `--verbose`, or `--compact` as with `push`. The dry run
+    announces the same GitHub create and update counts the full sync makes.
 
 ## Credentials
 Planhub can reuse your GitHub CLI session or a token stored in the environment.

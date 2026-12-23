@@ -66,10 +66,10 @@ def run_push(
         or plan.milestones_to_update
         or plan.issues_to_update
     )
-    if has_pending_writes:
-        if client is None or owner_repo is None:
-            errors.append("Missing GitHub credentials. Cannot push issues/milestones.")
-            return PushStats(**counts)
+    if has_pending_writes and (client is None or owner_repo is None):
+        errors.append("Missing GitHub credentials. Cannot push issues/milestones.")
+        return PushStats(**counts)
+    if client is not None and (has_pending_writes or plan.issues_unchanged):
         apply_stats = apply_sync_plan(client, owner_repo, plan, errors, config, layout)
         milestones_create = apply_stats.milestones_created
         milestones_update = apply_stats.milestones_updated
