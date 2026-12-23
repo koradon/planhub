@@ -12,7 +12,7 @@ from planhub.documents import (
     render_markdown,
     update_front_matter,
 )
-from planhub.github import GitHubClient, IssueState
+from planhub.github import GitHubClient, GitHubReader, IssueState
 from planhub.layout import (
     PlanLayout,
     discover_all_milestones,
@@ -111,7 +111,7 @@ def ensure_milestone_from_github(
 
 
 def reconcile_milestone_states_from_github(
-    client: GitHubClient,
+    client: GitHubClient | GitHubReader,
     owner: str,
     repo: str,
     layout: PlanLayout,

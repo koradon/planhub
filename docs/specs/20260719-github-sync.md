@@ -43,25 +43,30 @@ local files and applies archive policies for closed artifacts; `sync` runs
   - creates missing GitHub milestones/issues from local files without a
     `number`;
   - updates existing GitHub milestones/issues from local files that already
-    have a `number`;
+    have a `number` and differ from GitHub (see Push rules); items that match
+    GitHub are not sent;
   - writes GitHub `number` back into local front matter after creation;
   - archives or deletes closed synced root issues per config policy;
   - moves closed milestone directories to `.plan/archive/milestones` and open
     ones back under `.plan/milestones`.
-- `sync` runs `pull` then `push`, with the same combined behavior as before the
-  split.
+- `sync` runs `pull` then `push`.
 - GitHub is the source of truth for issue `state` / `state_reason` and for
-  milestone `state`. Local values for those fields are reconciled from GitHub
-  responses; neither `push` nor `sync` pushes local issue state/state_reason as
+  milestone `state`. Local values for those fields are reconciled from the
+  update's response, or from GitHub's issue list when no update was needed;
+  neither `push` nor `sync` pushes local issue state/state_reason as
   an authoritative override of GitHub.
 - `push` (and the push half of `sync`) runs as: parse local files into a sync
-  plan → apply the plan (or stop after planning in dry-run).
+  plan → drop updates that match GitHub → apply the plan (or stop after planning
+  in dry-run).
+- `sync --dry-run` announces the same GitHub create and update counts, for issues
+  and milestones, that `sync` makes from the same starting point.
 - CLI flags `--dry-run`, `--verbose`, and `--compact` override config behavior
   for that invocation on all three commands. Flags win over config. `--force`
   is `pull`-only.
 - Each command prints explicit operation counts for its own phase(s):
   import/overwrite counts for `pull`; create/update/archive/delete counts for
-  `push`; both for `sync`.
+  `push`; both for `sync`. The `push` create/update counts are the writes GitHub
+  accepted, not the number of local files changed.
 - Parse or apply errors are reported and cause a non-zero exit. `push` (and
   `sync`'s push half) exits non-zero if it has pending creates/updates but no
   GitHub credentials are available.
@@ -83,16 +88,25 @@ skipped when credentials are unavailable.
 
 ### `planhub push` (`.plan/` → GitHub)
 
-1. Parse local milestone and issue documents into a sync plan.
+1. Parse local milestone and issue documents into a sync plan. When it holds
+   updates and credentials are available, read GitHub's milestone and issue
+   lists and drop the updates that would change nothing. This read imports
+   nothing. Without credentials, `--dry-run` counts every numbered file as an
+   update.
 2. If `--dry-run`, print planned counts (and path details when verbose) and
    exit without applying create/update/archive writes.
-3. Otherwise create/update milestones and issues on GitHub, then archive
-   closed root issues and move closed milestone directories.
+3. Otherwise create/update milestones and issues on GitHub, reconcile the state
+   and location of every synced issue file, then archive closed root issues and
+   move closed milestone directories.
 
 ### `planhub sync`
 
 Runs the full `pull` pipeline, then the full `push` pipeline, printing both
-phases' summaries. Behaves exactly as the pre-split combined `sync` did.
+phases' summaries. Both phases use the same reading of GitHub's lists.
+
+With `--dry-run`, `sync` performs the pull on a temporary copy of the planning
+documents and plans the push from that copy, because the push depends on what the
+pull wrote. The real `.plan/` and GitHub stay unchanged.
 
 ### Import rules (pull)
 
@@ -104,11 +118,19 @@ phases' summaries. Behaves exactly as the pre-split combined `sync` did.
 - With `--force`, rewrite an already-matched local file's content from GitHub
   (see Requirements above); without it, only the move (if any) happens.
 
+- Imported files always list `labels` and `assignees`, even when empty, so the
+  configured defaults are not added to an issue that came from GitHub.
+
 ### Push rules (local → GitHub)
 
 - Local files without `number` are candidates for create.
 - Local files with `number` are candidates for update of title, body, labels,
   assignees, milestone, and type as present in front matter.
+- A file is updated only when a field the update would send differs from GitHub.
+  Line endings and outer whitespace of texts, the order and letter case of labels
+  and assignees, and the time of day of a milestone's `due_on` do not count as
+  differences.
+- A `number` GitHub does not list is still sent, so the failure is reported.
 - Empty `labels: []` / `assignees: []` clear those fields on GitHub.
 - `milestone: null` clears the GitHub milestone.
 

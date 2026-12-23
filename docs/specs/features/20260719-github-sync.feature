@@ -11,6 +11,28 @@ Feature: GitHub sync
     And no GitHub issue is created
     And local files are not updated with a GitHub number from that plan apply
 
+  Scenario: Dry-run announces the writes of the full sync
+    Given a `.plan` layout with new and edited issues and milestones
+    And GitHub issues and milestones not yet present locally
+    And valid GitHub credentials
+    When the user runs `planhub sync --dry-run`
+    And the user then runs `planhub sync`
+    Then both report the same issue and milestone create and update counts
+    And those counts equal the writes GitHub received
+    And the dry-run left `.plan` unchanged
+
+  Scenario: Freshly imported items are not sent back
+    Given an initialized `.plan` layout with no local issues
+    And valid GitHub credentials
+    When the user runs `planhub sync`
+    Then the GitHub issues and milestones are imported
+    And no GitHub issue or milestone is updated
+
+  Scenario: Sync without edits sends nothing
+    Given a completed `planhub sync`
+    When the user runs `planhub sync` again without edits
+    Then no GitHub issue or milestone is created or updated
+
   Scenario: Sync creates a GitHub issue and writes back the number
     Given a local root issue file without `number`
     And valid GitHub credentials for the repository remote
@@ -23,6 +45,7 @@ Feature: GitHub sync
     And the matching GitHub issue is closed
     When the user runs `planhub sync`
     Then the local front matter `state` becomes `closed`
+    And the state is read from GitHub without updating the issue
     And sync does not reopen the GitHub issue based on the stale local state
 
   Scenario: Closed root issues are archived by default

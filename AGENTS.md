@@ -58,16 +58,18 @@ This is the shape nearly every sync operation follows (see ADR-0005):
 
 1. **Parse** (`documents.py`) — reads Markdown + YAML front matter into typed, frozen dataclasses
    (`IssueDocument`, `MilestoneDocument`). Validates required fields; raises `DocumentError`.
-2. **Plan** (`cli/sync_plan.py`, `build_sync_plan`) — diffs local documents against GitHub state
-   and produces a `SyncPlan` (creates/updates for issues and milestones) without touching the
-   filesystem or the network for writes.
+2. **Plan** (`cli/sync_plan.py`, `build_sync_plan`) — produces a `SyncPlan` (creates/updates for
+   issues and milestones) from local documents; `cli/remote_diff.py` then drops the updates that
+   match GitHub. Neither writes to the filesystem or the network.
 3. **Apply** (`cli/sync_plan.py`, `apply_sync_plan`) — executes the plan against the GitHub API
    via `GitHubClient` (concurrently, `MAX_WORKERS = 5`), then writes GitHub-assigned fields
    (`number`, reconciled `state`) back into the local files via `update_front_matter`.
 
 `pull` and `push` (`cli/commands/sync/pull.py`, `push.py`) are directional halves of this pipeline;
 `sync` runs both. Key invariant (ADR-0002, ADR-0006): **GitHub is the source of truth for `state`**.
-Local `state`/`state_reason` are never sent on push — they're reconciled from GitHub's response.
+Local `state`/`state_reason` are never sent on push — they're reconciled from GitHub's response, or
+from its issue list when no update was needed.
+`sync --dry-run` runs the real pull on a temporary copy of `.plan/`, so its counts match a full sync.
 `pull` only imports/reconciles and never writes to GitHub; `push` only writes to GitHub and never
 imports.
 
@@ -83,13 +85,14 @@ imports.
   `config_updates_from_answers`, `describe_prompts_dry_run`) for the four sync defaults; see
   `docs/specs/20260728-interactive-config-prompts.md`.
 - `github.py` — `GitHubClient`, thin wrapper over the REST API (retries, rate-limit handling,
-  pagination via `Link` headers).
+  pagination via `Link` headers), and `GitHubReader`, its cached read-only view used by pull and diff.
 - `repository.py` — resolves `owner/repo` from the local git remote (`remote.origin.url`).
 - `importer.py` — `pull`-side logic: creates/updates local files from GitHub issues.
 - `milestone_sync.py` — milestone-specific reconcile logic (state from GitHub, archive/active
   directory placement).
 - `cli/sync_plan.py` — the plan/apply core described above; also owns closed-issue archiving
   (`archive_closed_issues_in_filesystem`) and milestone archive-location reconciliation.
+- `cli/remote_diff.py` — decides which planned updates differ from GitHub.
 - `cli/app.py` + `cli/commands/**` — Typer command wiring; each command module stays thin and
   delegates to the modules above.
 - `skills/` — bundled Claude/Cursor/Codex/Antigravity skill template (`planhub-plan-artifacts`)

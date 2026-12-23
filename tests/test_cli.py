@@ -98,15 +98,24 @@ def test_sync_reports_counts(
 @patch("planhub.cli.commands.sync.get_github_repo_from_git")
 @patch("planhub.cli.commands.sync.get_auth_token")
 @patch("planhub.cli.commands.sync.GitHubClient")
-def test_sync_counts_only_actual_modified_issue_files(
+def test_sync_counts_nothing_when_local_files_match_github(
     mock_client, mock_token, mock_repo, tmp_path, monkeypatch
 ) -> None:
     mock_token.return_value = "token"
     mock_repo.return_value = ("acme", "roadmap")
     client_instance = mock_client.return_value
-    client_instance.list_issues.return_value = []
-    client_instance.update_issue.return_value = {"state": "open"}
-    client_instance.update_milestone.return_value = {}
+    client_instance.list_milestones.return_value = [
+        {
+            "number": 1,
+            "title": "Stage 1",
+            "state": "open",
+            "description": "# Milestone",
+            "due_on": None,
+        }
+    ]
+    client_instance.list_issues.return_value = [
+        {"number": 1, "title": "Issue 1", "body": "# Issue", "state": "open", "state_reason": None}
+    ]
 
     monkeypatch.chdir(tmp_path)
     _create_milestone(
@@ -117,7 +126,6 @@ def test_sync_counts_only_actual_modified_issue_files(
     )
     (tmp_path / ".plan" / "issues").mkdir(parents=True, exist_ok=True)
     issue_path = tmp_path / ".plan" / "milestones" / "stage-1" / "issues" / "issue-001.md"
-    # Ensure local state already matches GitHub response so no file write occurs.
     issue_path.write_text(
         "\n".join(
             [

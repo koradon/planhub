@@ -301,6 +301,33 @@ class GitHubClient:
         return json.loads(raw_body.decode("utf-8"))
 
 
+class GitHubReader:
+    """List issues and milestones, reading each list from GitHub at most once.
+
+    Pull and the comparison before push share one reader, so both judge the same
+    remote state. It has no write methods, so a pull cannot write to GitHub.
+    """
+
+    def __init__(self, client: GitHubClient) -> None:
+        self._client = client
+        self._issues: dict[tuple[str, str, str], list[Mapping[str, Any]]] = {}
+        self._milestones: dict[tuple[str, str, str], list[Mapping[str, Any]]] = {}
+
+    def list_issues(self, owner: str, repo: str, state: str = "open") -> list[Mapping[str, Any]]:
+        key = (owner, repo, state)
+        if key not in self._issues:
+            self._issues[key] = list(self._client.list_issues(owner, repo, state=state))
+        return self._issues[key]
+
+    def list_milestones(
+        self, owner: str, repo: str, state: str = "open"
+    ) -> list[Mapping[str, Any]]:
+        key = (owner, repo, state)
+        if key not in self._milestones:
+            self._milestones[key] = list(self._client.list_milestones(owner, repo, state=state))
+        return self._milestones[key]
+
+
 def _has_next_link(link_header: str | None) -> bool:
     if not link_header:
         return False

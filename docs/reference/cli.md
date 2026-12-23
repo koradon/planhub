@@ -58,7 +58,8 @@ skipped when credentials are unavailable.
 ### `planhub push`
 
 Create/update GitHub Issues and Milestones from `.plan/`, then archive closed
-issues and milestones locally. Never imports from GitHub.
+issues and milestones locally. Never imports from GitHub. Only items that differ
+from GitHub are updated; the create/update counts are the writes GitHub accepted.
 
 | Option | Description |
 | --- | --- |
@@ -73,10 +74,11 @@ still runs the local archive step and succeeds without credentials.
 ### `planhub sync`
 
 Runs `planhub pull` then `planhub push`, printing both phases' summaries.
-Behavior and exit codes are unchanged from before the pull/push split. Output
-is unchanged except that the Import line now includes `pull`'s
-`overwrite N,` segment, which always reads `overwrite 0,` here since `sync`
-never passes `--force`.
+The Import line includes `pull`'s `overwrite N,` segment, which always reads
+`overwrite 0,` here since `sync` never passes `--force`.
+
+`--dry-run` performs the pull on a temporary copy of the planning documents, so
+its create and update counts match those of the full sync.
 
 | Option | Description |
 | --- | --- |
